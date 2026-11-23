@@ -2,7 +2,7 @@ import express from "express";
 import path from "path";
 import { createServer as createViteServer } from "vite";
 import dotenv from "dotenv";
-import { generateCareLog } from "./api/_lib/geminiService.js";
+import { generateCareLog } from "./api/_lib/geminiService";
 
 dotenv.config({ path: ".env.local" });
 dotenv.config();
@@ -10,7 +10,7 @@ dotenv.config();
 const app = express();
 app.use(express.json());
 
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 
 app.post("/api/generate", async (req, res) => {
   const headerApiKey = req.headers["x-api-key"] as string | undefined;
@@ -47,8 +47,16 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, "0.0.0.0", () => {
+  const server = app.listen(PORT, "0.0.0.0", () => {
     console.log(`Server running on http://0.0.0.0:${PORT}`);
+  });
+
+  server.on("error", (err: any) => {
+    if (err.code === "EADDRINUSE") {
+      console.warn(`Port ${PORT} is currently in use. Existing process is active.`);
+    } else {
+      console.error("Server listen error:", err);
+    }
   });
 }
 

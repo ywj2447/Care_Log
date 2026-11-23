@@ -28,7 +28,8 @@ import {
   LogOut,
   Check,
   Sparkles,
-  Users
+  Users,
+  ExternalLink
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import Inko from "inko/index.js";
@@ -47,7 +48,8 @@ import {
   logoutUser,
   firebaseOptions,
   ManagedClient,
-  subscribeToManagedClients
+  subscribeToManagedClients,
+  saveManagedClientToFirestore
 } from "./lib/firebase";
 import { User as FirebaseUser } from "firebase/auth";
 import { CloudLogsModal } from "./components/CloudLogsModal";
@@ -80,30 +82,141 @@ export default function App() {
   const [customApiKey, setCustomApiKey] = useState(() => localStorage.getItem("carelog_admin_api_key") || "");
   const [geminiModel, setGeminiModel] = useState(() => {
     const validModels = [
-      "gemini-3.1-flash-lite",
-      "gemini-2.5-flash",
-      "gemini-flash-latest",
-      "gemini-3.8-flash",
-      "gemini-4-argon"
+      "gemini-3.5-flash-lite",
+      "gemini-flash-lite-latest",
+      "gemini-3.1-flash-lite"
     ];
     const saved = localStorage.getItem("carelog_gemini_model");
-    if (saved && validModels.includes(saved) && saved !== "gemini-3.8-flash") {
+    if (saved && validModels.includes(saved)) {
       return saved;
     }
     return "gemini-3.1-flash-lite";
   });
   const [showSettings, setShowSettings] = useState(false);
   const [showApiKey, setShowApiKey] = useState(false);
-  const [savedCloudLogs, setSavedCloudLogs] = useState<SavedLogItem[]>([]);
+  // Saved logs state (local + cloud synced)
+  const [savedCloudLogs, setSavedCloudLogs] = useState<SavedLogItem[]>(() => {
+    try {
+      const local = localStorage.getItem("carelog_local_saved_logs");
+      if (local) {
+        const parsed = JSON.parse(local);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {}
+    return [];
+  });
   const [showCloudModal, setShowCloudModal] = useState(false);
   const [showDomainAuthModal, setShowDomainAuthModal] = useState(false);
 
-  // Managed clients state (up to 30)
+  // Managed clients state (up to 30) with multi-layer fallback & auto-recovery
   const [managedClients, setManagedClients] = useState<ManagedClient[]>(() => {
     try {
+      // 1. Primary storage
       const saved = localStorage.getItem("carelog_managed_clients");
       if (saved) {
-        return JSON.parse(saved);
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          return parsed;
+        }
+      }
+
+      // 2. Secondary backup
+      const backup = localStorage.getItem("carelog_managed_clients_backup");
+      if (backup) {
+        const parsedBackup = JSON.parse(backup);
+        if (Array.isArray(parsedBackup) && parsedBackup.length > 0) {
+          return parsedBackup;
+        }
+      }
+
+      // 3. Auto-recover from batch writing slots if client was using batch mode
+      const batchStr = localStorage.getItem("carelog_batch_clients");
+      if (batchStr) {
+        const batchParsed = JSON.parse(batchStr);
+        if (Array.isArray(batchParsed)) {
+          const recovered = batchParsed
+            .filter((b: any) => b && typeof b.name === "string" && b.name.trim().length > 0)
+            .map((b: any, idx: number) => ({
+              id: `rec_batch_${idx}_${Date.now()}`,
+              name: b.name.trim(),
+              gender: "" as const,
+              birth: "",
+              personality: "",
+              communication: "",
+              behaviorTraits: "",
+              notes: "작성 슬롯에서 자동 복원됨"
+            }));
+          if (recovered.length > 0) {
+            try {
+              localStorage.setItem("carelog_managed_clients", JSON.stringify(recovered));
+              localStorage.setItem("carelog_managed_clients_backup", JSON.stringify(recovered));
+            } catch {}
+            return recovered;
+          }
+        }
+      }
+
+      // 4. Auto-recover from single name
+      const singleName = localStorage.getItem("w_name");
+      if (singleName && singleName.trim().length > 0) {
+        const recovered = [{
+          id: `rec_single_${Date.now()}`,
+          name: singleName.trim(),
+          gender: "" as const,
+          birth: "",
+          personality: "",
+          communication: "",
+          behaviorTraits: "",
+          notes: "작성 대상에서 자동 복원됨"
+        }];
+        try {
+          localStorage.setItem("carelog_managed_clients", JSON.stringify(recovered));
+          localStorage.setItem("carelog_managed_clients_backup", JSON.stringify(recovered));
+        } catch {}
+        return recovered;
+      }
+
+      // 5. Auto-recover from saved care logs
+      const savedLogsStr = localStorage.getItem("carelog_local_saved_logs");
+      if (savedLogsStr) {
+        const parsedLogs = JSON.parse(savedLogsStr);
+        if (Array.isArray(parsedLogs) && parsedLogs.length > 0) {
+          const clientMap = new Map<string, ManagedClient>();
+          parsedLogs.forEach((l: any, idx: number) => {
+            if (l?.clientName && l.clientName.trim().length > 0) {
+              const cName = l.clientName.trim();
+              if (!clientMap.has(cName)) {
+                let extractedTraits = "";
+                if (typeof l.content === "string") {
+                  const lines = l.content.split("\n").filter((line: string) => 
+                    line.includes("관찰") || line.includes("행동") || line.includes("지원") || line.includes("성향") || line.includes("특성")
+                  );
+                  if (lines.length > 0) {
+                    extractedTraits = lines.slice(0, 2).join(" / ").replace(/[#*\[\]]/g, "").trim();
+                  }
+                }
+                clientMap.set(cName, {
+                  id: `rec_init_log_${idx}_${Date.now()}`,
+                  name: cName,
+                  gender: "",
+                  birth: "",
+                  personality: "",
+                  communication: "",
+                  behaviorTraits: extractedTraits || "",
+                  notes: `과거 ${l.date || ''} 일지 기록에서 자동 복원됨`
+                });
+              }
+            }
+          });
+          const recovered = Array.from(clientMap.values());
+          if (recovered.length > 0) {
+            try {
+              localStorage.setItem("carelog_managed_clients", JSON.stringify(recovered));
+              localStorage.setItem("carelog_managed_clients_backup", JSON.stringify(recovered));
+            } catch {}
+            return recovered;
+          }
+        }
       }
     } catch {}
     return [];
@@ -208,7 +321,7 @@ export default function App() {
   // 추천 키워드 열림 상태 (카테고리별 토글)
   const [openKeywordCategory, setOpenKeywordCategory] = useState<string | null>(null);
 
-  // V 1.1 패치노트 임시 창 열림 상태 (호버 / 모바일 클릭)
+  // V 1.32 패치노트 임시 창 열림 상태 (호버 / 모바일 클릭)
   const [showPatchNote, setShowPatchNote] = useState(false);
 
   useEffect(() => {
@@ -270,6 +383,7 @@ export default function App() {
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState("");
   const [copySuccess, setCopySuccess] = useState(false);
+  const [manualSaveSuccess, setManualSaveSuccess] = useState(false);
   const [progress, setProgress] = useState(0);
   const [abortController, setAbortController] = useState<AbortController | null>(null);
 
@@ -460,14 +574,37 @@ export default function App() {
   // When user is authenticated, subscribe to user-isolated care logs and cloud batch presets
   useEffect(() => {
     if (!currentUser) {
-      setSavedCloudLogs([]);
       setFirestoreStatus("disconnected");
+      try {
+        const local = localStorage.getItem("carelog_local_saved_logs");
+        if (local) {
+          const parsed = JSON.parse(local);
+          if (Array.isArray(parsed)) setSavedCloudLogs(parsed);
+        }
+      } catch {}
       return;
     }
 
     const unsubscribeLogs = subscribeToCareLogs(
-      (logs) => {
-        setSavedCloudLogs(logs);
+      (cloudLogs) => {
+        setSavedCloudLogs((prev) => {
+          const idMap = new Map<string, SavedLogItem>();
+          cloudLogs.forEach(l => {
+            const key = l.id || `${l.clientName}_${l.date}_${l.type}`;
+            idMap.set(key, l);
+          });
+          prev.forEach(l => {
+            const key = l.id || `${l.clientName}_${l.date}_${l.type}`;
+            if (!idMap.has(key)) {
+              idMap.set(key, l);
+            }
+          });
+          const merged = Array.from(idMap.values());
+          try {
+            localStorage.setItem("carelog_local_saved_logs", JSON.stringify(merged));
+          } catch {}
+          return merged;
+        });
       },
       (status) => {
         setFirestoreStatus(status);
@@ -475,11 +612,25 @@ export default function App() {
     );
 
     // Subscribe to managed client profiles (up to 30 clients)
-    const unsubscribeManaged = subscribeToManagedClients((clients) => {
-      setManagedClients(clients);
-      try {
-        localStorage.setItem("carelog_managed_clients", JSON.stringify(clients));
-      } catch {}
+    const unsubscribeManaged = subscribeToManagedClients((cloudClients) => {
+      if (cloudClients && cloudClients.length > 0) {
+        setManagedClients(cloudClients);
+        try {
+          localStorage.setItem("carelog_managed_clients", JSON.stringify(cloudClients));
+          localStorage.setItem("carelog_managed_clients_backup", JSON.stringify(cloudClients));
+        } catch {}
+      } else {
+        // Cloud has no clients yet, but user has local clients -> auto upload to cloud
+        const local = localStorage.getItem("carelog_managed_clients");
+        if (local) {
+          try {
+            const parsed = JSON.parse(local);
+            if (Array.isArray(parsed) && parsed.length > 0) {
+              parsed.forEach((c) => saveManagedClientToFirestore(c));
+            }
+          } catch {}
+        }
+      }
     });
 
     // Try loading cloud batch clients if localStorage is default
@@ -628,14 +779,19 @@ export default function App() {
           // If login failed or user cancelled popup
           setAutoSaveToCloud(false);
           localStorage.setItem("carelog_auto_save_cloud", "false");
+          if (
+            err?.code === "auth/popup-closed-by-user" ||
+            err?.code === "auth/cancelled-popup-request"
+          ) {
+            // Dismissed gracefully by user
+            return;
+          }
+
           if (err?.code === "auth/unauthorized-domain") {
             setShowDomainAuthModal(true);
-            showNotice("Firebase 승인 도메인 등록이 필요합니다. 안내 창을 확인해 주세요.");
-          } else if (
-            err?.code !== "auth/popup-closed-by-user" &&
-            err?.code !== "auth/cancelled-popup-request"
-          ) {
-            showNotice(err?.message || "Google 로그인에 실패했습니다. 작성 중인 내용은 안전하게 로컬에 유지됩니다.");
+            showNotice("도메인 승인이 필요합니다. 로컬 저장은 계속 정상 유지됩니다.");
+          } else {
+            showNotice(err?.message || "로그인 처리에 실패했습니다. 작성 중인 내용은 로컬에 안전하게 보존됩니다.");
           }
         }
       } else {
@@ -696,14 +852,19 @@ export default function App() {
         showNotice(`${user.displayName || user.email?.split("@")[0]}님 환영합니다!`);
       }
     } catch (err: any) {
+      if (
+        err?.code === "auth/popup-closed-by-user" ||
+        err?.code === "auth/cancelled-popup-request"
+      ) {
+        // Dismissed gracefully by user
+        return;
+      }
+
       if (err?.code === "auth/unauthorized-domain") {
         setShowDomainAuthModal(true);
-        showNotice("Firebase 승인 도메인 등록이 필요합니다. 안내 창을 확인해 주세요.");
-      } else if (
-        err?.code !== "auth/popup-closed-by-user" &&
-        err?.code !== "auth/cancelled-popup-request"
-      ) {
-        showNotice(err?.message || "로그인 중 오류가 발생했습니다.");
+        showNotice("도메인 승인이 필요합니다. 로컬 저장은 계속 정상 유지됩니다.");
+      } else {
+        showNotice(err?.message || "로그인 중 오류가 발생했습니다. 로컬 저장은 정상 유지됩니다.");
       }
     }
   };
@@ -886,7 +1047,46 @@ export default function App() {
         setResult(resData.result);
         setIsLoading(false);
 
-        // Auto-save generated log to Firebase Firestore if autoSaveToCloud is enabled and user is authenticated
+        // 1. Only save generated records to storage if autoSaveToCloud is enabled
+        if (autoSaveToCloud) {
+          const newlyCreatedLogs: SavedLogItem[] = [];
+          if (isBatchMode) {
+            const parsed = parseBatchResult(resData.result);
+            parsed.forEach((p, idx) => {
+              newlyCreatedLogs.push({
+                id: `local_${Date.now()}_${idx}`,
+                userId: currentUser?.uid || "local",
+                clientName: p.name,
+                date,
+                type,
+                content: p.content,
+                createdAt: { seconds: Math.floor(Date.now() / 1000) }
+              });
+            });
+          } else if (name.trim() && resData.result) {
+            newlyCreatedLogs.push({
+              id: `local_${Date.now()}`,
+              userId: currentUser?.uid || "local",
+              clientName: name.trim(),
+              date,
+              type,
+              content: resData.result,
+              createdAt: { seconds: Math.floor(Date.now() / 1000) }
+            });
+          }
+
+          if (newlyCreatedLogs.length > 0) {
+            setSavedCloudLogs((prev) => {
+              const updated = [...newlyCreatedLogs, ...prev];
+              try {
+                localStorage.setItem("carelog_local_saved_logs", JSON.stringify(updated.slice(0, 150)));
+              } catch {}
+              return updated;
+            });
+          }
+        }
+
+        // 2. Auto-save generated log to Firebase Firestore if autoSaveToCloud is enabled and user is authenticated
         if (autoSaveToCloud && currentUser) {
           try {
             setCloudSyncStatus("saving");
@@ -949,7 +1149,12 @@ export default function App() {
       if (err.name === 'AbortError' || err.message === "요청이 취소되었습니다.") {
         setError("기록 생성이 취소되었습니다. 입력 내용을 수정하여 다시 시도할 수 있습니다.");
       } else {
-        setError(err.message || "오류가 발생했습니다. 다시 시도해주세요.");
+        const errMsg = err.message || "오류가 발생했습니다. 다시 시도해주세요.";
+        setError(errMsg);
+        if (errMsg.includes("API 키")) {
+          setShowSettings(true);
+          showNotice("상단에 열린 설정 창에서 Google Gemini API Key를 입력해 주세요.");
+        }
       }
       setIsLoading(false);
     }
@@ -1014,6 +1219,72 @@ export default function App() {
     navigator.clipboard.writeText(result);
     setCopyAllSuccess(true);
     setTimeout(() => setCopyAllSuccess(false), 2000);
+  };
+
+  const handleManualSaveToStorage = async () => {
+    if (!result) return;
+    const logsToSave: SavedLogItem[] = [];
+    if (isBatchMode) {
+      const parsed = parseBatchResult(result);
+      parsed.forEach((p, idx) => {
+        logsToSave.push({
+          id: `local_${Date.now()}_${idx}`,
+          userId: currentUser?.uid || "local",
+          clientName: p.name,
+          date,
+          type,
+          content: p.content,
+          createdAt: { seconds: Math.floor(Date.now() / 1000) }
+        });
+      });
+    } else if (name.trim()) {
+      logsToSave.push({
+        id: `local_${Date.now()}`,
+        userId: currentUser?.uid || "local",
+        clientName: name.trim(),
+        date,
+        type,
+        content: result,
+        createdAt: { seconds: Math.floor(Date.now() / 1000) }
+      });
+    }
+
+    if (logsToSave.length > 0) {
+      setSavedCloudLogs((prev) => {
+        const updated = [...logsToSave, ...prev];
+        try {
+          localStorage.setItem("carelog_local_saved_logs", JSON.stringify(updated.slice(0, 150)));
+        } catch {}
+        return updated;
+      });
+
+      if (currentUser) {
+        try {
+          if (isBatchMode) {
+            const parsed = parseBatchResult(result);
+            await batchSaveLogsToFirestore(parsed.map((p) => ({
+              clientName: p.name,
+              date,
+              type,
+              content: p.content,
+            })));
+          } else {
+            await saveLogToFirestore({
+              clientName: name.trim(),
+              date,
+              type,
+              content: result,
+            });
+          }
+        } catch (e) {
+          console.warn("Manual save to firestore notice:", e);
+        }
+      }
+
+      setManualSaveSuccess(true);
+      setTimeout(() => setManualSaveSuccess(false), 2500);
+      showNotice("일지가 보관함에 성공적으로 저장되었습니다.");
+    }
   };
 
   const handleSaveApiKey = (key: string) => {
@@ -1091,10 +1362,10 @@ export default function App() {
                     setShowPatchNote((prev) => !prev);
                   }}
                   className="text-[10px] sm:text-[11px] font-bold text-blue-600 bg-blue-50 hover:bg-blue-100 active:bg-blue-200 px-1.5 py-0.5 rounded-md border border-blue-200/80 leading-none cursor-pointer transition-all duration-150 shadow-2xs select-none translate-y-[2px] sm:translate-y-[3px] flex items-center gap-0.5 whitespace-nowrap"
-                  title="Version 1.3 패치노트 확인 (클릭 또는 마우스 오버)"
-                  aria-label="Version 1.3 패치노트 확인"
+                  title="Version 1.32 패치노트 확인 (클릭 또는 마우스 오버)"
+                  aria-label="Version 1.32 패치노트 확인"
                 >
-                  Version 1.3
+                  Version 1.32
                 </button>
 
                 {/* Patch note temporary popover */}
@@ -1103,7 +1374,7 @@ export default function App() {
                     <motion.div
                       id="patchnote-popover"
                       role="dialog"
-                      aria-label="CareLog Version 1.3 패치노트"
+                      aria-label="CareLog Version 1.32 패치노트"
                       initial={{ opacity: 0, y: 4, scale: 0.96 }}
                       animate={{ opacity: 1, y: 0, scale: 1 }}
                       exit={{ opacity: 0, y: 4, scale: 0.96 }}
@@ -1115,44 +1386,32 @@ export default function App() {
                         <div className="flex items-center gap-1.5">
                           <span className="inline-flex items-center gap-1 text-[11px] font-extrabold text-blue-700 bg-blue-50 px-2 py-0.5 rounded-md border border-blue-200/70">
                             <Sparkles className="w-3 h-3 text-blue-500 shrink-0" />
-                            Version 1.3
+                            Version 1.32
                           </span>
                           <span className="text-[10px] text-gray-400 font-medium">최신 업데이트</span>
                         </div>
                       </div>
 
-                      <div className="space-y-3 max-h-[320px] overflow-y-auto pr-1 text-left scrollbar-thin">
+                      <div className="space-y-3 max-h-[340px] overflow-y-auto pr-1 text-left scrollbar-thin">
                         <div>
                           <div className="text-[11.5px] font-bold text-gray-900 mb-1.5 flex items-center gap-1.5">
                             <span className="w-1.5 h-1.5 rounded-full bg-blue-600 inline-block"></span>
-                            v1.3 주요 업데이트
+                            v1.32 주요 업데이트
                           </div>
                           <ul className="text-[11px] text-gray-600 space-y-1.5 leading-relaxed font-normal">
                             <li className="flex items-start gap-1.5">
                               <span className="text-blue-500 font-bold shrink-0">•</span>
-                              <span><strong className="text-gray-800 font-semibold">Gemini 3.1 Flash Lite 탑재</strong>: 기본 AI 엔진을 최신 3.1 Flash Lite로 교체하여 기록 생성 속도를 대폭 향상시키고 쿼터(429/500) 및 지연 문제를 해결했습니다.</span>
+                              <span><strong className="text-gray-800 font-semibold">문장 다양성 개선</strong>: 천편일률적인 시작과 기계적 문장 구조를 개선해 이용인별 자연스러운 문체로 작성됩니다.</span>
                             </li>
                             <li className="flex items-start gap-1.5">
                               <span className="text-blue-500 font-bold shrink-0">•</span>
-                              <span><strong className="text-gray-800 font-semibold">대규모 일괄 생성 최적화</strong>: Thinking(추론) 설정을 최적화하여 다수 이용인 일지 일괄 작성 시 멈춤이나 타임아웃 없이 빠르고 매끄럽게 작성됩니다.</span>
+                              <span><strong className="text-gray-800 font-semibold">Flash Lite 모델 정리</strong>: Gemini 3.5 Flash Lite 등을 추가하고 Flash Lite 계열 중심으로 경량·고속화했습니다.</span>
                             </li>
                             <li className="flex items-start gap-1.5">
                               <span className="text-blue-500 font-bold shrink-0">•</span>
-                              <span><strong className="text-gray-800 font-semibold">AI 모델 선택창 최신화</strong>: 구버전 모델을 정리하고 권장 최신 모델(3.1 Flash Lite, 2.5 Flash 등)을 직관적으로 확인 및 선택할 수 있도록 개편했습니다.</span>
+                              <span><strong className="text-gray-800 font-semibold">보관함 저장 제어</strong>: 동기화 OFF 시 자동 저장을 차단하고, 내 기기/클라우드 배지 구분 및 수동 저장 버튼을 추가했습니다.</span>
                             </li>
                           </ul>
-                        </div>
-
-                        <div className="pt-2 border-t border-gray-100">
-                          <div className="text-[10px] font-bold text-gray-400 mb-1">이전 버전 기록</div>
-                          <div className="space-y-1 text-[10.5px] text-gray-500 leading-relaxed">
-                            <p>
-                              <strong className="text-gray-600 font-semibold">v1.2</strong> : 담당 이용인(최대 30명) 관리 및 개인별 특징 자동 연동 기능 추가, 일지 사실성 강화
-                            </p>
-                            <p>
-                              <strong className="text-gray-600 font-semibold">v1.1</strong> : 구글 계정 클라우드 보관함 연동 및 다중 이용인 개별 일지 분리 기능 추가
-                            </p>
-                          </div>
                         </div>
                       </div>
                     </motion.div>
@@ -1172,7 +1431,7 @@ export default function App() {
                 setManagedClientsSelectionMode("none");
                 setShowManagedClientsModal(true);
               }}
-              className="flex items-center gap-1.5 px-3.5 py-2 bg-white hover:bg-indigo-50/70 text-indigo-700 text-xs font-bold rounded-xl border border-indigo-200 hover:border-indigo-300 shadow-xs transition-all duration-200 active:scale-95 whitespace-nowrap"
+              className="flex items-center gap-1.5 px-3.5 py-2 bg-white hover:bg-indigo-50/70 text-indigo-700 text-xs font-bold rounded-xl border border-indigo-200 hover:border-indigo-300 shadow-xs transition-all duration-200 active:scale-95 whitespace-nowrap cursor-pointer"
               title="담당 이용인 등록 및 행동특성 관리 (최대 30명)"
             >
               <Users className="w-3.5 h-3.5 text-indigo-600" />
@@ -1180,6 +1439,12 @@ export default function App() {
               <span className="px-1.5 py-0.5 bg-indigo-100 text-indigo-800 text-[10px] font-extrabold rounded-full">
                 {managedClients.length}/30
               </span>
+              {managedClients.length === 0 && (
+                <span className="px-1.5 py-0.5 bg-indigo-50 border border-indigo-200 text-indigo-700 text-[10px] font-bold rounded-md flex items-center gap-0.5 animate-pulse">
+                  <Sparkles className="w-2.5 h-2.5 text-indigo-600" />
+                  <span>복원 가능</span>
+                </span>
+              )}
             </button>
 
             <button
@@ -1228,20 +1493,31 @@ export default function App() {
                 </button>
               </div>
             ) : (
-              <button
-                type="button"
-                onClick={handleGoogleLogin}
-                className="flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-gray-50 text-gray-700 text-xs font-semibold rounded-xl border border-gray-200 hover:border-gray-300 shadow-xs transition-all duration-200 active:scale-95 whitespace-nowrap"
-                title="Google 계정으로 로그인하여 클라우드 자동저장 사용"
-              >
-                <svg className="w-3.5 h-3.5" viewBox="0 0 24 24">
-                  <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/>
-                  <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/>
-                  <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z"/>
-                  <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"/>
-                </svg>
-                <span>Google 로그인</span>
-              </button>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={handleGoogleLogin}
+                  className="flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-gray-50 text-gray-700 text-xs font-semibold rounded-xl border border-gray-200 hover:border-gray-300 shadow-xs transition-all duration-200 active:scale-95 whitespace-nowrap cursor-pointer"
+                  title="Google 계정으로 로그인하여 클라우드 자동저장 사용"
+                >
+                  <svg className="w-3.5 h-3.5" viewBox="0 0 24 24">
+                    <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/>
+                    <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/>
+                    <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z"/>
+                    <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"/>
+                  </svg>
+                  <span>Google 로그인</span>
+                </button>
+                <a
+                  href={typeof window !== "undefined" ? window.location.href : "#"}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="p-2 bg-white hover:bg-gray-50 text-gray-400 hover:text-gray-700 rounded-xl border border-gray-200 hover:border-gray-300 shadow-xs transition-all active:scale-95 flex items-center justify-center cursor-pointer"
+                  title="미리보기 프레임(iframe) 간섭 없이 독립 브라우저 탭에서 앱 열기"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+              </div>
             )}
           </div>
         </header>
@@ -1356,11 +1632,9 @@ export default function App() {
                       }}
                       className="w-full px-3.5 py-2.5 bg-gray-50 border border-gray-200 rounded-xl text-sm outline-none focus:ring-1 focus:ring-blue-400 text-gray-700 cursor-pointer appearance-none font-medium"
                     >
+                      <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash Lite (신규 최신 - 초고속/초경량/최저 지연)</option>
+                      <option value="gemini-flash-lite-latest">Gemini Flash Lite Latest (최신 Flash Lite 버전 자동 반영)</option>
                       <option value="gemini-3.1-flash-lite">Gemini 3.1 Flash Lite (기본 추천 - 초경량/초고속/최고 안정성)</option>
-                      <option value="gemini-2.5-flash">Gemini 2.5 Flash (검증된 경량 플래시 - 빠른 속도 및 넉넉한 쿼터)</option>
-                      <option value="gemini-flash-latest">Gemini Flash Latest (최신 플래시 버전 자동 반영)</option>
-                      <option value="gemini-3.8-flash">Gemini 3.8 Flash (최신 플래그십 플래시 - 추론 최적화)</option>
-                      <option value="gemini-4-argon">Gemini 4 Argon (고지능 심층 추론 및 복합 지시 분석)</option>
                     </select>
                     <div className="absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none text-gray-400">
                       <svg className="w-4 h-4 fill-none stroke-current" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
@@ -1369,7 +1643,7 @@ export default function App() {
                     </div>
                   </div>
                   <p className="text-[11px] text-gray-400 leading-normal">
-                    * 오류 없이 가장 빠르고 안정적인 <strong>Gemini 3.1 Flash Lite</strong>가 기본 적용됩니다. 필요에 따라 검증된 2.5 Flash, 최신 플래시 자동(Flash Latest), 심층 추론(4 Argon)을 선택할 수 있습니다.
+                    * 빠르고 안정적인 <strong>Flash Lite 계열 모델</strong>만 제공됩니다. 기본 추천 모델은 <strong>Gemini 3.1 Flash Lite</strong>이며, 최신 <strong>3.5 Flash Lite</strong> 및 <strong>Flash Lite Latest</strong> 중 선택하실 수 있습니다.
                   </p>
                 </div>
 
@@ -2265,41 +2539,56 @@ export default function App() {
               )}
 
               {error && (
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-red-500 text-xs font-medium bg-red-50 p-3 rounded-lg border border-red-100">
-                  <div className="flex items-center gap-2 flex-1">
-                    <AlertCircle className="w-4 h-4 shrink-0" />
-                    <span>{error}</span>
+                <div className="flex flex-col gap-2.5 text-red-600 text-xs font-medium bg-red-50/90 p-3.5 rounded-xl border border-red-200 shadow-2xs">
+                  <div className="flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 text-red-500 shrink-0 mt-0.5" />
+                    <span className="leading-relaxed flex-1 text-red-800 font-semibold">{error}</span>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (abortController) {
-                        abortController.abort();
-                      }
-                      // Secure all inputs into localStorage to ensure everything survives F5
-                      localStorage.setItem("w_name", name);
-                      localStorage.setItem("w_date", date);
-                      localStorage.setItem("w_type", type);
-                      localStorage.setItem("w_transit", transit);
-                      localStorage.setItem("w_hygiene", hygiene);
-                      localStorage.setItem("w_diet", diet);
-                      localStorage.setItem("w_health", health);
-                      localStorage.setItem("w_program", program);
-                      localStorage.setItem("w_others", others);
-                      localStorage.setItem("w_programName", programName);
-                      localStorage.setItem("w_observation", observation);
-                      localStorage.setItem("w_support", support);
-                      localStorage.setItem("w_reaction", reaction);
-                      localStorage.setItem("w_plan", plan);
-                      
-                      // Perform F5 refresh style actual page reload!
-                      window.location.reload();
-                    }}
-                    className="shrink-0 bg-white hover:bg-rose-100 text-red-600 px-2.5 py-1.5 text-[11px] rounded-lg border border-red-200 hover:border-red-300 font-bold transition-all flex items-center gap-1 shadow-sm active:scale-95"
-                    title="입력한 내용은 지우지 않고 페이지를 새로고침(F5)합니다."
-                  >
-                    입력 유지하고 새로고침
-                  </button>
+                  <div className="flex items-center justify-end gap-2 pt-1 border-t border-red-100 flex-wrap">
+                    {error.includes("API 키") && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowSettings(true);
+                          window.scrollTo({ top: 0, behavior: "smooth" });
+                        }}
+                        className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold rounded-lg transition-all flex items-center gap-1 shadow-xs active:scale-95 cursor-pointer"
+                      >
+                        <Key className="w-3.5 h-3.5" />
+                        <span>API 키 및 모델 설정 열기</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (abortController) {
+                          abortController.abort();
+                        }
+                        // Secure all inputs into localStorage to ensure everything survives F5
+                        localStorage.setItem("w_name", name);
+                        localStorage.setItem("w_date", date);
+                        localStorage.setItem("w_type", type);
+                        localStorage.setItem("w_transit", transit);
+                        localStorage.setItem("w_hygiene", hygiene);
+                        localStorage.setItem("w_diet", diet);
+                        localStorage.setItem("w_health", health);
+                        localStorage.setItem("w_program", program);
+                        localStorage.setItem("w_others", others);
+                        localStorage.setItem("w_programName", programName);
+                        localStorage.setItem("w_observation", observation);
+                        localStorage.setItem("w_support", support);
+                        localStorage.setItem("w_reaction", reaction);
+                        localStorage.setItem("w_plan", plan);
+                        
+                        // Perform F5 refresh style actual page reload!
+                        window.location.reload();
+                      }}
+                      className="bg-white hover:bg-gray-100 text-gray-700 px-2.5 py-1.5 text-[11px] rounded-lg border border-gray-300 font-bold transition-all flex items-center gap-1 shadow-2xs active:scale-95 cursor-pointer"
+                      title="입력한 내용은 지우지 않고 페이지를 새로고침(F5)합니다."
+                    >
+                      입력 유지하고 새로고침
+                    </button>
+                  </div>
                 </div>
               )}
 
@@ -2326,7 +2615,7 @@ export default function App() {
                   <div>
                     <div className="flex items-center gap-2 flex-wrap">
                       <span className={`text-xs font-bold ${autoSaveToCloud ? "text-gray-900" : "text-gray-700"}`}>
-                        클라우드 보관함에 자동 저장
+                        클라우드 보관함 동기화 (선택 사항)
                       </span>
                       {/* 상태 표시 배지 */}
                       {cloudSyncStatus === "saving" && (
@@ -2344,22 +2633,22 @@ export default function App() {
                       {cloudSyncStatus === "error" && (
                         <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded-md bg-rose-100 text-rose-700 flex items-center gap-1">
                           <AlertCircle className="w-2.5 h-2.5" />
-                          저장 실패 (로컬 보존됨)
+                          로컬 안전 보관됨
                         </span>
                       )}
                       {cloudSyncStatus === "idle" && (
                         <>
                           {autoSaveToCloud && currentUser ? (
                             <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded-md bg-blue-100 text-blue-800">
-                              ☁ 클라우드 자동저장 중
+                              ☁ 클라우드 동기화 중
                             </span>
                           ) : autoSaveToCloud && !currentUser ? (
-                            <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded-md bg-amber-100 text-amber-800">
-                              로그인 필요
+                            <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded-md bg-slate-100 text-slate-700">
+                              로컬 자동저장 중 (로그인 선택)
                             </span>
                           ) : (
                             <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded-md bg-gray-200 text-gray-500">
-                              저장 OFF
+                              로컬 자동저장 유지
                             </span>
                           )}
                         </>
@@ -2368,9 +2657,9 @@ export default function App() {
                     <p className="text-[11px] text-gray-500 mt-0.5 leading-tight">
                       {autoSaveToCloud 
                         ? currentUser
-                          ? `${currentUser.displayName || currentUser.email?.split("@")[0]}님의 Firebase 클라우드 공간에 작성 초안과 생성 일지가 자동 백업됩니다.`
-                          : "클라우드 저장을 활성화하려면 Google 로그인이 필요합니다."
-                        : "클라우드에 저장하지 않고 일지를 1회성으로 생성합니다."}
+                          ? `${currentUser.displayName || currentUser.email?.split("@")[0]}님의 클라우드 공간에 작성 내용과 완성 일지가 자동 백업됩니다.`
+                          : "로그인하지 않으셔도 모든 일지 작성과 AI 생성은 현재 컴퓨터에 안전하게 자동 저장됩니다."
+                        : "작성하신 모든 내용은 브라우저 내부 로컬 공간에 안전하게 자동 저장됩니다."}
                     </p>
                   </div>
                 </div>
@@ -2438,7 +2727,7 @@ export default function App() {
                     )}
                     <button
                       onClick={handleCopy}
-                      className={`flex items-center gap-1.5 text-xs ${type === "생활일지" ? "text-blue-600 hover:bg-blue-50" : "text-purple-600 hover:bg-purple-50"} font-semibold px-3 py-1.5 rounded-full transition-colors`}
+                      className={`flex items-center gap-1.5 text-xs ${type === "생활일지" ? "text-blue-600 hover:bg-blue-50" : "text-purple-600 hover:bg-purple-50"} font-semibold px-3 py-1.5 rounded-full transition-colors cursor-pointer`}
                     >
                       {copySuccess ? (
                         <>
@@ -2449,6 +2738,26 @@ export default function App() {
                         <>
                           <Copy className="w-3.5 h-3.5" />
                           {isBatchMode ? "선택 이용인 복사" : "기록 복사"}
+                        </>
+                      )}
+                    </button>
+
+                    {/* Manual save to storage button */}
+                    <button
+                      type="button"
+                      onClick={handleManualSaveToStorage}
+                      className="flex items-center gap-1.5 text-xs text-gray-600 hover:text-blue-600 hover:bg-blue-50 font-semibold px-2.5 py-1.5 rounded-full transition-colors cursor-pointer border border-gray-200/80 hover:border-blue-300"
+                      title="이 생성된 일지를 보관함에 저장합니다"
+                    >
+                      {manualSaveSuccess ? (
+                        <>
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                          <span className="text-emerald-700 font-bold">보관됨!</span>
+                        </>
+                      ) : (
+                        <>
+                          <Database className="w-3.5 h-3.5 text-gray-500" />
+                          <span>보관함에 저장</span>
                         </>
                       )}
                     </button>
@@ -2657,6 +2966,13 @@ export default function App() {
         selectionMode={managedClientsSelectionMode}
         isLoggedIn={!!currentUser}
         onOpenLogin={handleGoogleLogin}
+        onClientsChange={(updated) => {
+          setManagedClients(updated);
+          try {
+            localStorage.setItem("carelog_managed_clients", JSON.stringify(updated));
+            localStorage.setItem("carelog_managed_clients_backup", JSON.stringify(updated));
+          } catch {}
+        }}
         onSelectClient={(client) => {
           if (isBatchMode && targetBatchSlotIndexForSelection !== null) {
             const updated = [...batchClients];

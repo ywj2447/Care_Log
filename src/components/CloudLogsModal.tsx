@@ -237,16 +237,16 @@ export const CloudLogsModal: React.FC<CloudLogsModalProps> = ({
           </AnimatePresence>
 
           {/* Search, Filter & Bulk Management Bar */}
-          {!currentUser ? (
+          {!currentUser && logs.length === 0 ? (
             <div className="flex-1 flex flex-col items-center justify-center p-8 sm:p-12 text-center bg-gray-50/40 min-h-[350px]">
               <div className="w-16 h-16 bg-blue-100/80 text-blue-600 rounded-2xl flex items-center justify-center mb-4 shadow-xs">
                 <Cloud className="w-8 h-8" />
               </div>
               <h3 className="text-base sm:text-lg font-bold text-gray-900 mb-1.5">
-                클라우드 보관함은 로그인이 필요합니다
+                저장된 일지 기록이 없습니다
               </h3>
               <p className="text-xs sm:text-sm text-gray-500 max-w-md mb-6 leading-relaxed">
-                Google 계정으로 로그인하시면 작성한 일지가 안전하게 클라우드에 자동 백업되며, 다른 기기에서도 언제든지 불러와서 작업할 수 있습니다.
+                일지를 생성하시면 브라우저에 실시간으로 자동 보존되며, Google 계정으로 로그인하시면 클라우드에도 영구 백업됩니다.
               </p>
               {onLoginRequest && (
                 <button
@@ -266,6 +266,23 @@ export const CloudLogsModal: React.FC<CloudLogsModalProps> = ({
             </div>
           ) : (
             <>
+              {!currentUser && (
+                <div className="bg-amber-50 border-b border-amber-200 px-4 py-2.5 flex items-center justify-between text-xs text-amber-800">
+                  <div className="flex items-center gap-1.5">
+                    <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+                    <span>로컬 보관 모드: 작성된 일지가 브라우저 로컬 저장소에 안전하게 보존 중입니다.</span>
+                  </div>
+                  {onLoginRequest && (
+                    <button
+                      type="button"
+                      onClick={onLoginRequest}
+                      className="px-3 py-1 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-lg text-xs whitespace-nowrap active:scale-95 cursor-pointer shadow-2xs"
+                    >
+                      클라우드 동기화 (Google 로그인)
+                    </button>
+                  )}
+                </div>
+              )}
               <div className="p-3.5 border-b border-gray-100 bg-white flex flex-col gap-2.5">
                 <div className="flex flex-col sm:flex-row gap-2.5">
                   <div className="relative flex-1">
@@ -405,6 +422,22 @@ export const CloudLogsModal: React.FC<CloudLogsModalProps> = ({
                             >
                               {log.type}
                             </span>
+                            {log.id?.startsWith("local_") ? (
+                              <span 
+                                className="text-[10px] font-semibold px-1.5 py-0.2 rounded bg-gray-100 text-gray-600 border border-gray-200"
+                                title="이 기기 브라우저에 임시 보관 중 (클라우드 미전송)"
+                              >
+                                내 기기 보관
+                              </span>
+                            ) : (
+                              <span 
+                                className="text-[10px] font-semibold px-1.5 py-0.2 rounded bg-sky-50 text-sky-700 border border-sky-200 flex items-center gap-0.5"
+                                title="Firebase 클라우드 동기화 완료"
+                              >
+                                <Cloud className="w-2.5 h-2.5" />
+                                클라우드
+                              </span>
+                            )}
                             <span className="text-xs font-bold text-gray-800 flex items-center gap-1">
                               <UserIcon className="w-3 h-3 text-gray-400" />
                               {log.clientName}

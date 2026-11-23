@@ -1,12 +1,12 @@
 {
   "projectId": "carelog-dfd39",
-  "appId": "1:806270087266:web:f4ef0c5527bf33e95b613b",
-  "apiKey": "AIzaSyDQo3qcbhCa2VcE6v6-EuOMBPaCV-XALFI",
+  "appId": "1:890232294445:web:carelog-dfd39",
+  "apiKey": "AIzaSyAwcZ1UD0Q9ox9wR6XE7qeaGzqn95zCwzk",
   "authDomain": "carelog-dfd39.firebaseapp.com",
   "firestoreDatabaseId": "(default)",
   "storageBucket": "carelog-dfd39.firebasestorage.app",
-  "messagingSenderId": "806270087266",
+  "messagingSenderId": "890232294445",
   "measurementId": "",
-  "oAuthClientId": "806270087266-lseoqdoevld30ismp6et6ca79j96d2ie.apps.googleusercontent.com",
+  "oAuthClientId": "890232294445-cnbsl34n9h3i44mt6jh3q0iat1uinlim.apps.googleusercontent.com",
   "recaptchaSiteKey": ""
 }

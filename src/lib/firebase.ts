@@ -29,21 +29,31 @@ import firebaseConfig from "../../firebase-applet-config.json";
 // Environment variable overrides with fallback to firebase-applet-config.json
 const env = (import.meta as any).env || {};
 
+// Optional custom Firebase configuration override (e.g., carelog-dfd39)
+let customConfig: any = null;
+try {
+  const saved = typeof window !== "undefined" ? localStorage.getItem("carelog_custom_firebase_config") : null;
+  if (saved) {
+    customConfig = JSON.parse(saved);
+  }
+} catch {}
+
 export const firebaseOptions = {
-  apiKey: env.VITE_FIREBASE_API_KEY || firebaseConfig.apiKey,
-  authDomain: env.VITE_FIREBASE_AUTH_DOMAIN || (env.VITE_FIREBASE_PROJECT_ID ? `${env.VITE_FIREBASE_PROJECT_ID}.firebaseapp.com` : firebaseConfig.authDomain),
-  projectId: env.VITE_FIREBASE_PROJECT_ID || firebaseConfig.projectId || "carelog-dfd39",
-  storageBucket: env.VITE_FIREBASE_STORAGE_BUCKET || (env.VITE_FIREBASE_PROJECT_ID ? `${env.VITE_FIREBASE_PROJECT_ID}.firebasestorage.app` : firebaseConfig.storageBucket),
-  messagingSenderId: env.VITE_FIREBASE_MESSAGING_SENDER_ID || firebaseConfig.messagingSenderId,
-  appId: env.VITE_FIREBASE_APP_ID || firebaseConfig.appId,
+  apiKey: customConfig?.apiKey || env.VITE_FIREBASE_API_KEY || firebaseConfig.apiKey,
+  authDomain: customConfig?.authDomain || env.VITE_FIREBASE_AUTH_DOMAIN || firebaseConfig.authDomain,
+  projectId: customConfig?.projectId || env.VITE_FIREBASE_PROJECT_ID || firebaseConfig.projectId,
+  storageBucket: customConfig?.storageBucket || env.VITE_FIREBASE_STORAGE_BUCKET || firebaseConfig.storageBucket,
+  messagingSenderId: customConfig?.messagingSenderId || env.VITE_FIREBASE_MESSAGING_SENDER_ID || firebaseConfig.messagingSenderId,
+  appId: customConfig?.appId || env.VITE_FIREBASE_APP_ID || firebaseConfig.appId,
 };
+
+export const activeFirestoreDatabaseId = customConfig?.firestoreDatabaseId || (firebaseConfig as any).firestoreDatabaseId || "(default)";
 
 // Initialize Firebase App instance
 export const app = getApps().length === 0 ? initializeApp(firebaseOptions) : getApp();
 
-// Initialize Firestore strictly using the standard default database `(default)`
-// Calling getFirestore(app) connects directly to standard (default) database in Firebase project
-export const db = getFirestore(app);
+// Initialize Firestore using the provisioned or custom database ID
+export const db = getFirestore(app, activeFirestoreDatabaseId);
 
 // Initialize Authentication using the EXACT SAME Firebase App instance
 export const auth = getAuth(app);
@@ -123,6 +133,7 @@ export const signInWithGoogle = async (): Promise<User | null> => {
     const result = await signInWithPopup(auth, googleProvider);
     return result.user;
   } catch (error: any) {
+    // 1. User canceled or closed popup - normal user flow, silently return null
     if (
       error?.code === "auth/popup-closed-by-user" || 
       error?.code === "auth/cancelled-popup-request"
@@ -131,8 +142,9 @@ export const signInWithGoogle = async (): Promise<User | null> => {
       return null;
     }
 
+    // 2. Unauthorized domain (only when domain is genuinely unlisted)
     if (error?.code === "auth/unauthorized-domain") {
-      console.warn("Firebase Auth: Current domain requires registration under Authorized Domains in Firebase Console.", {
+      console.warn("Firebase Auth: Current domain is not registered under Authorized Domains.", {
         domain: typeof window !== "undefined" ? window.location.hostname : "",
         projectId: firebaseConfig.projectId,
       });
@@ -143,7 +155,11 @@ export const signInWithGoogle = async (): Promise<User | null> => {
       throw customErr;
     }
 
-    console.warn("Google Sign-In notice:", error?.message || error);
+    // 3. Any other error - log diagnostic info accurately without distorting error code
+    console.warn("Google Sign-In notice:", {
+      code: error?.code,
+      message: error?.message,
+    });
     throw error;
   }
 };
@@ -508,7 +524,7 @@ export const subscribeToManagedClients = (callback: (clients: ManagedClient[]) =
     }
 
     if (!user) {
-      callback([]);
+      // Do NOT emit empty array when user is unauthenticated, preserving local data
       return;
     }
 
@@ -559,4 +575,116 @@ export const subscribeToManagedClients = (callback: (clients: ManagedClient[]) =
     unsubscribeAuth();
   };
 };
+
+/**
+ * Legacy Project Recovery: Fetch managed clients and saved care logs
+ * from the user's original carelog-dfd39 Firebase project.
+ */
+export async function fetchLegacyDataFromCarelogDfd(
+  apiKey: string,
+  targetUid?: string
+): Promise<{
+  clients: ManagedClient[];
+  logs: SavedLogItem[];
+  error?: string;
+}> {
+  try {
+    const legacyAppName = `legacy-carelog-${Date.now()}`;
+    const legacyApp = initializeApp(
+      {
+        apiKey: apiKey.trim(),
+        authDomain: "carelog-dfd39.firebaseapp.com",
+        projectId: "carelog-dfd39",
+        storageBucket: "carelog-dfd39.firebasestorage.app",
+        messagingSenderId: "806270087266",
+        appId: "1:806270087266:web:carelog-dfd39",
+      },
+      legacyAppName
+    );
+
+    const legacyDb = getFirestore(legacyApp, "(default)");
+    const clients: ManagedClient[] = [];
+    const logs: SavedLogItem[] = [];
+
+    const uid = targetUid || auth.currentUser?.uid;
+
+    if (uid) {
+      // 1. Fetch managed_clients from carelog-dfd39
+      try {
+        const clientsSnap = await getDocs(
+          collection(legacyDb, "users", uid, "managed_clients")
+        );
+        clientsSnap.forEach((docSnap) => {
+          const d = docSnap.data();
+          clients.push({
+            id: docSnap.id,
+            name: d.name || "",
+            gender: d.gender || "",
+            birth: d.birth || "",
+            personality: d.personality || "",
+            communication: d.communication || "",
+            behaviorTraits: d.behaviorTraits || "",
+            notes: d.notes || "",
+            updatedAt: d.updatedAt,
+          });
+        });
+      } catch (err: any) {
+        console.warn("Legacy carelog-dfd39 managed_clients fetch notice:", err?.message || err);
+      }
+
+      // 2. Fetch care log records from carelog-dfd39
+      try {
+        const recordsSnap = await getDocs(
+          collection(legacyDb, "users", uid, "records")
+        );
+        recordsSnap.forEach((docSnap) => {
+          const d = docSnap.data();
+          logs.push({
+            id: docSnap.id,
+            userId: uid,
+            clientName: d.clientName || "",
+            date: d.date || "",
+            type: d.type || "생활일지",
+            content: d.content || "",
+            inputs: d.inputs || null,
+            createdAt: d.createdAt || null,
+          });
+        });
+      } catch (err: any) {
+        console.warn("Legacy carelog-dfd39 records fetch notice:", err?.message || err);
+      }
+    }
+
+    return { clients, logs };
+  } catch (error: any) {
+    return {
+      clients: [],
+      logs: [],
+      error: error?.message || "carelog-dfd39 프로젝트 연결 중 오류가 발생했습니다.",
+    };
+  }
+}
+
+/**
+ * Switch active Firebase project to user's custom configuration (e.g. carelog-dfd39)
+ */
+export function switchFirebaseProject(config: {
+  apiKey: string;
+  projectId: string;
+  authDomain: string;
+  storageBucket?: string;
+  firestoreDatabaseId?: string;
+}) {
+  localStorage.setItem("carelog_custom_firebase_config", JSON.stringify(config));
+  window.location.reload();
+}
+
+/**
+ * Reset Firebase project back to default configuration
+ */
+export function resetFirebaseProject() {
+  localStorage.removeItem("carelog_custom_firebase_config");
+  window.location.reload();
+}
+
 
