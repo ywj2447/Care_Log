@@ -32,7 +32,6 @@ import {
   ExternalLink
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
-import Inko from "inko/index.js";
 import { HangulInput, HangulTextarea } from "./components/HangulInput";
 import { 
   saveLogToFirestore, 
@@ -321,7 +320,7 @@ export default function App() {
   // 추천 키워드 열림 상태 (카테고리별 토글)
   const [openKeywordCategory, setOpenKeywordCategory] = useState<string | null>(null);
 
-  // V 1.32 패치노트 임시 창 열림 상태 (호버 / 모바일 클릭)
+  // V 1.33 패치노트 임시 창 열림 상태 (호버 / 모바일 클릭)
   const [showPatchNote, setShowPatchNote] = useState(false);
 
   useEffect(() => {
@@ -1362,10 +1361,10 @@ export default function App() {
                     setShowPatchNote((prev) => !prev);
                   }}
                   className="text-[10px] sm:text-[11px] font-bold text-blue-600 bg-blue-50 hover:bg-blue-100 active:bg-blue-200 px-1.5 py-0.5 rounded-md border border-blue-200/80 leading-none cursor-pointer transition-all duration-150 shadow-2xs select-none translate-y-[2px] sm:translate-y-[3px] flex items-center gap-0.5 whitespace-nowrap"
-                  title="Version 1.32 패치노트 확인 (클릭 또는 마우스 오버)"
-                  aria-label="Version 1.32 패치노트 확인"
+                  title="Version 1.33 패치노트 확인 (클릭 또는 마우스 오버)"
+                  aria-label="Version 1.33 패치노트 확인"
                 >
-                  Version 1.32
+                  Version 1.33
                 </button>
 
                 {/* Patch note temporary popover */}
@@ -1374,7 +1373,7 @@ export default function App() {
                     <motion.div
                       id="patchnote-popover"
                       role="dialog"
-                      aria-label="CareLog Version 1.32 패치노트"
+                      aria-label="CareLog Version 1.33 패치노트"
                       initial={{ opacity: 0, y: 4, scale: 0.96 }}
                       animate={{ opacity: 1, y: 0, scale: 1 }}
                       exit={{ opacity: 0, y: 4, scale: 0.96 }}
@@ -1386,7 +1385,7 @@ export default function App() {
                         <div className="flex items-center gap-1.5">
                           <span className="inline-flex items-center gap-1 text-[11px] font-extrabold text-blue-700 bg-blue-50 px-2 py-0.5 rounded-md border border-blue-200/70">
                             <Sparkles className="w-3 h-3 text-blue-500 shrink-0" />
-                            Version 1.32
+                            Version 1.33
                           </span>
                           <span className="text-[10px] text-gray-400 font-medium">최신 업데이트</span>
                         </div>
@@ -1396,20 +1395,20 @@ export default function App() {
                         <div>
                           <div className="text-[11.5px] font-bold text-gray-900 mb-1.5 flex items-center gap-1.5">
                             <span className="w-1.5 h-1.5 rounded-full bg-blue-600 inline-block"></span>
-                            v1.32 주요 업데이트
+                            v1.33 주요 업데이트
                           </div>
                           <ul className="text-[11px] text-gray-600 space-y-1.5 leading-relaxed font-normal">
                             <li className="flex items-start gap-1.5">
                               <span className="text-blue-500 font-bold shrink-0">•</span>
-                              <span><strong className="text-gray-800 font-semibold">문장 다양성 개선</strong>: 천편일률적인 시작과 기계적 문장 구조를 개선해 이용인별 자연스러운 문체로 작성됩니다.</span>
+                              <span><strong className="text-gray-800 font-semibold">전문 문체 &amp; 분량 균형</strong>: 감성적 수식어·불필요한 직원 서술은 배제하고, 기록 분량은 풍성하게 유지합니다.</span>
                             </li>
                             <li className="flex items-start gap-1.5">
                               <span className="text-blue-500 font-bold shrink-0">•</span>
-                              <span><strong className="text-gray-800 font-semibold">Flash Lite 모델 정리</strong>: Gemini 3.5 Flash Lite 등을 추가하고 Flash Lite 계열 중심으로 경량·고속화했습니다.</span>
+                              <span><strong className="text-gray-800 font-semibold">생활일지 항목 정교화</strong>: 프로그램은 원문 그대로, 기타사항은 입력 시 자동 생성(미입력 시 없음.)합니다.</span>
                             </li>
                             <li className="flex items-start gap-1.5">
                               <span className="text-blue-500 font-bold shrink-0">•</span>
-                              <span><strong className="text-gray-800 font-semibold">보관함 저장 제어</strong>: 동기화 OFF 시 자동 저장을 차단하고, 내 기기/클라우드 배지 구분 및 수동 저장 버튼을 추가했습니다.</span>
+                              <span><strong className="text-gray-800 font-semibold">영문 입력 &amp; 서버 안정화</strong>: 영문/한글 입력을 복구하고, 503 혼잡 시 자동 재시도·우회 기능을 적용했습니다.</span>
                             </li>
                           </ul>
                         </div>
@@ -2032,7 +2031,7 @@ export default function App() {
                             <div className="space-y-1.5">
                               <SimpleCategoryHeader
                                 label="프로그램"
-                                badgeText="직접 입력"
+                                badgeText="원문 그대로 출력"
                                 badgeColor="blue"
                                 onCopyAll={() => {
                                   const val = batchClients[activeEditIndex]?.program || "";
@@ -2404,7 +2403,7 @@ export default function App() {
                       <div className="space-y-1.5">
                         <SimpleCategoryHeader
                           label="프로그램"
-                          badgeText="직접 입력"
+                          badgeText="원문 그대로 출력"
                           badgeColor="blue"
                         />
                         <HangulTextarea
